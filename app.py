@@ -59,6 +59,20 @@ def load_stock(symbol, period, interval):
     return df
 
 
+@st.cache_data(ttl=300)
+def load_daily_summary(symbol):
+    df = yf.Ticker(symbol).history(
+        period="1mo",
+        interval="1d",
+        auto_adjust=True
+    )
+
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
+    return df
+
+
 @st.cache_data(ttl=900)
 def load_news(symbol):
     try:
@@ -106,6 +120,29 @@ def get_value(row, column):
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def period_summary(period_data):
+    if period_data is None or len(period_data) < 2:
+        return None
+
+    first_price = float(period_data["Close"].iloc[0])
+    last_price = float(period_data["Close"].iloc[-1])
+
+    if first_price == 0:
+        return None
+
+    change = (
+        (last_price - first_price) / first_price
+    ) * 100
+
+    return {
+        "change": change,
+        "highest": float(period_data["High"].max()),
+        "lowest": float(period_data["Low"].min()),
+        "volume": float(period_data["Volume"].sum()),
+        "close": last_price
+    }
 
 
 # BAŞLIK
@@ -209,6 +246,26 @@ change = (
 )
 
 
+# GÜNLÜK VE HAFTALIK ÖZET VERİSİ
+
+try:
+    daily_data = load_daily_summary(symbol)
+
+    if not daily_data.empty:
+        daily_data = daily_data.dropna(
+            subset=["Open", "High", "Low", "Close"]
+        )
+except Exception:
+    daily_data = pd.DataFrame()
+
+if len(daily_data) >= 2:
+    day_info = period_summary(daily_data.tail(2))
+    week_info = period_summary(daily_data.tail(6))
+else:
+    day_info = None
+    week_info = None
+
+
 # ÜST BİLGİLER
 
 st.subheader(f"{symbol} · Piyasa Özeti")
@@ -240,7 +297,7 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 ])
 
 
-# TEK GRAFİK
+# GRAFİK
 
 with tab1:
 
@@ -260,7 +317,6 @@ with tab1:
         )
     )
 
-    # MUM GRAFİĞİ
     fig.add_trace(
         go.Candlestick(
             x=chart_data.index,
@@ -286,7 +342,6 @@ with tab1:
         col=1
     )
 
-    # HACİM RENKLERİ
     volume_colors = [
         "#00c98d" if close >= open_price else "#f05260"
         for close, open_price in zip(
@@ -295,7 +350,6 @@ with tab1:
         )
     ]
 
-    # HACİM GRAFİĞİ
     fig.add_trace(
         go.Bar(
             x=chart_data.index,
@@ -312,9 +366,14 @@ with tab1:
         col=1
     )
 
-    # TARİH BUTONLARI
+    # TARİH KISAYOLLARI
+
     if interval == "1d":
         buttons = [
+            dict(count=1, label="1G", step="day",
+                 stepmode="backward"),
+            dict(count=7, label="1H", step="day",
+                 stepmode="backward"),
             dict(count=1, label="1A", step="month",
                  stepmode="backward"),
             dict(count=3, label="3A", step="month",
@@ -331,7 +390,7 @@ with tab1:
         buttons = [
             dict(count=1, label="1G", step="day",
                  stepmode="backward"),
-            dict(count=5, label="5G", step="day",
+            dict(count=7, label="1H", step="day",
                  stepmode="backward"),
             dict(count=1, label="1A", step="month",
                  stepmode="backward"),
@@ -353,7 +412,6 @@ with tab1:
         uirevision=f"{symbol}-{interval}"
     )
 
-    # TARİH EKSENİ
     fig.update_xaxes(
         rangeselector=dict(
             buttons=buttons,
@@ -375,7 +433,6 @@ with tab1:
         col=1
     )
 
-    # FİYAT EKSENİ
     fig.update_yaxes(
         title_text="Fiyat (USD)",
         side="right",
@@ -388,7 +445,6 @@ with tab1:
         col=1
     )
 
-    # HACİM EKSENİ
     fig.update_yaxes(
         title_text="Hisse adedi",
         side="right",
@@ -450,6 +506,57 @@ with tab1:
         "Hacim oranı",
         f"{volume_ratio:.2f}x" if volume_ratio is not None else "—"
     )
+
+    # SON GÜN VE HAFTA ÖZETİ
+
+    st.markdown("---")
+    st.subheader("📊 Son Gün ve Son Hafta Özeti")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.markdown("### Son işlem günü")
+
+        if day_info:
+            st.metric(
+                "Kapanış fiyatı",
+                f"${day_info['close']:,.2f}",
+                f"{day_info['change']:+.2f}%"
+            )
+
+            st.write(
+                f"En yüksek: **${float(daily_data.iloc[-1]['High']):,.2f}**"
+            )
+            st.write(
+                f"En düşük: **${float(daily_data.iloc[-1]['Low']):,.2f}**"
+            )
+            st.write(
+                f"İşlem hacmi: **{float(daily_data.iloc[-1]['Volume']):,.0f} hisse**"
+            )
+        else:
+            st.info("Günlük özet için yeterli veri yok.")
+
+    with col2:
+        st.markdown("### Son 5 işlem günü")
+
+        if week_info:
+            st.metric(
+                "Haftalık kapanış",
+                f"${week_info['close']:,.2f}",
+                f"{week_info['change']:+.2f}%"
+            )
+
+            st.write(
+                f"En yüksek: **${week_info['highest']:,.2f}**"
+            )
+            st.write(
+                f"En düşük: **${week_info['lowest']:,.2f}**"
+            )
+            st.write(
+                f"Toplam hacim: **{week_info['volume']:,.0f} hisse**"
+            )
+        else:
+            st.info("Haftalık özet için yeterli veri yok.")
 
 
 # TEKNİK ANALİZ
@@ -622,7 +729,9 @@ with tab5:
                 hide_index=True
             )
         else:
-            st.warning("Belirlenen koşulları sağlayan hisse bulunamadı.")
+            st.warning(
+                "Belirlenen koşulları sağlayan hisse bulunamadı."
+            )
 
 
 # ALT BİLGİ
