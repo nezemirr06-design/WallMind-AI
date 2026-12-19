@@ -110,6 +110,15 @@ def load_news(symbol):
         return []
 
 
+@st.cache_data(ttl=3600)
+def load_financials(symbol):
+    try:
+        info = yf.Ticker(symbol).get_info()
+        return info if isinstance(info, dict) else {}
+    except Exception:
+        return {}
+
+
 def get_value(row, column):
     value = row.get(column, None)
 
@@ -120,6 +129,32 @@ def get_value(row, column):
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def format_money(value):
+    if value is None:
+        return "Veri yok"
+
+    try:
+        value = float(value)
+        if abs(value) >= 1_000_000_000:
+            return f"${value / 1_000_000_000:,.2f} milyar"
+        elif abs(value) >= 1_000_000:
+            return f"${value / 1_000_000:,.2f} milyon"
+        else:
+            return f"${value:,.2f}"
+    except (TypeError, ValueError):
+        return "Veri yok"
+
+
+def format_percent(value):
+    if value is None:
+        return "Veri yok"
+
+    try:
+        return f"{float(value) * 100:.2f}%"
+    except (TypeError, ValueError):
+        return "Veri yok"
 
 
 def period_summary(period_data):
@@ -145,10 +180,41 @@ def period_summary(period_data):
     }
 
 
+def make_line_chart(df, columns, title, height=350):
+    fig = go.Figure()
+
+    for column, label in columns:
+        if column in df.columns:
+            fig.add_trace(
+                go.Scatter(
+                    x=df.index,
+                    y=df[column],
+                    name=label,
+                    mode="lines"
+                )
+            )
+
+    fig.update_layout(
+        title=title,
+        template="plotly_dark",
+        height=height,
+        paper_bgcolor="#080d18",
+        plot_bgcolor="#080d18",
+        hovermode="x unified",
+        margin=dict(l=10, r=10, t=50, b=10),
+        legend=dict(orientation="h")
+    )
+
+    fig.update_xaxes(gridcolor="#26364f")
+    fig.update_yaxes(gridcolor="#26364f")
+
+    return fig
+
+
 # BAŞLIK
 
 st.title("📈 WALLMIND AI")
-st.caption("NASDAQ • Teknik Analiz • Piyasa Araştırma Paneli")
+st.caption("NASDAQ • Teknik Analiz • Finansal Araştırma Paneli")
 st.markdown("---")
 
 
@@ -246,7 +312,7 @@ change = (
 )
 
 
-# GÜNLÜK VE HAFTALIK ÖZET VERİSİ
+# GÜNLÜK VE HAFTALIK ÖZET
 
 try:
     daily_data = load_daily_summary(symbol)
@@ -365,8 +431,6 @@ with tab1:
         row=2,
         col=1
     )
-
-    # TARİH KISAYOLLARI
 
     if interval == "1d":
         buttons = [
@@ -507,8 +571,6 @@ with tab1:
         f"{volume_ratio:.2f}x" if volume_ratio is not None else "—"
     )
 
-    # SON GÜN VE HAFTA ÖZETİ
-
     st.markdown("---")
     st.subheader("📊 Son Gün ve Son Hafta Özeti")
 
@@ -563,7 +625,15 @@ with tab1:
 
 with tab2:
 
-    st.subheader("Teknik Göstergeler")
+    st.title("🧠 Teknik Analiz Paneli")
+
+    st.caption(
+        "Göstergeler, fiyat hareketlerini ve geçmiş verileri incelemek içindir."
+    )
+
+    # 1. GÖSTERGE DEĞERLERİ
+
+    st.subheader("📊 Gösterge Değerleri")
 
     indicators = [
         ("RSI", "RSI"),
@@ -594,8 +664,225 @@ with tab2:
 
             cols[j].metric(label, text_value)
 
+    # 2. RSI
+
     st.markdown("---")
-    st.subheader("Teknik Koşullar")
+    st.subheader("📉 RSI Analizi")
+
+    if "RSI" in data.columns:
+
+        rsi_fig = go.Figure()
+
+        rsi_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data["RSI"],
+                name="RSI",
+                line=dict(color="#b58cff", width=2)
+            )
+        )
+
+        rsi_fig.add_hline(
+            y=70,
+            line_dash="dash",
+            line_color="#f05260",
+            annotation_text="70"
+        )
+
+        rsi_fig.add_hline(
+            y=30,
+            line_dash="dash",
+            line_color="#00c98d",
+            annotation_text="30"
+        )
+
+        rsi_fig.add_hline(
+            y=50,
+            line_dash="dot",
+            line_color="#9ca3af"
+        )
+
+        rsi_fig.update_layout(
+            title="RSI Göstergesi",
+            template="plotly_dark",
+            height=350,
+            paper_bgcolor="#080d18",
+            plot_bgcolor="#080d18",
+            yaxis=dict(range=[0, 100]),
+            margin=dict(l=10, r=10, t=50, b=10)
+        )
+
+        st.plotly_chart(rsi_fig, use_container_width=True)
+
+        if rsi is not None:
+            if rsi >= 70:
+                st.warning("RSI 70 veya üzerinde. Geçmiş fiyat hareketlerinde güçlü yükseliş momentumu görülüyor.")
+            elif rsi <= 30:
+                st.info("RSI 30 veya altında. Geçmiş fiyat hareketlerinde zayıf momentum görülüyor.")
+            else:
+                st.success("RSI 30 ile 70 arasında.")
+
+    else:
+        st.info("RSI verisi bulunamadı.")
+
+    # 3. MACD
+
+    st.markdown("---")
+    st.subheader("📈 MACD Analizi")
+
+    macd_signal_col = None
+
+    if "MACD_signal" in data.columns:
+        macd_signal_col = "MACD_signal"
+    elif "MACD_Signal" in data.columns:
+        macd_signal_col = "MACD_Signal"
+
+    if "MACD" in data.columns and macd_signal_col:
+
+        macd_fig = go.Figure()
+
+        macd_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data["MACD"],
+                name="MACD",
+                line=dict(color="#00c98d", width=2)
+            )
+        )
+
+        macd_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data[macd_signal_col],
+                name="Sinyal",
+                line=dict(color="#f05260", width=2)
+            )
+        )
+
+        if "MACD_hist" in data.columns:
+            macd_fig.add_trace(
+                go.Bar(
+                    x=data.index,
+                    y=data["MACD_hist"],
+                    name="Histogram",
+                    opacity=0.5
+                )
+            )
+
+        macd_fig.update_layout(
+            title="MACD ve Sinyal Çizgisi",
+            template="plotly_dark",
+            height=350,
+            paper_bgcolor="#080d18",
+            plot_bgcolor="#080d18",
+            hovermode="x unified",
+            margin=dict(l=10, r=10, t=50, b=10)
+        )
+
+        st.plotly_chart(macd_fig, use_container_width=True)
+
+    else:
+        st.info("MACD sinyal verileri bulunamadı. indicators.py dosyasını kontrol et.")
+
+    # 4. HACİM
+
+    st.markdown("---")
+    st.subheader("📊 İşlem Hacmi Analizi")
+
+    if "Volume" in data.columns:
+
+        volume_fig = go.Figure()
+
+        volume_fig.add_trace(
+            go.Bar(
+                x=data.index,
+                y=data["Volume"],
+                name="İşlem Hacmi"
+            )
+        )
+
+        if "VolumeAvg20" in data.columns:
+            volume_fig.add_trace(
+                go.Scatter(
+                    x=data.index,
+                    y=data["VolumeAvg20"],
+                    name="20 Günlük Ortalama",
+                    line=dict(color="#f5b942", width=2)
+                )
+            )
+
+        volume_fig.update_layout(
+            title="İşlem Hacmi ve 20 Günlük Ortalama",
+            template="plotly_dark",
+            height=350,
+            paper_bgcolor="#080d18",
+            plot_bgcolor="#080d18",
+            hovermode="x unified",
+            margin=dict(l=10, r=10, t=50, b=10)
+        )
+
+        st.plotly_chart(volume_fig, use_container_width=True)
+
+    # 5. EMA GRAFİĞİ
+
+    st.markdown("---")
+    st.subheader("📈 EMA Karşılaştırması")
+
+    ema_columns = [
+        ("Close", "Kapanış"),
+        ("EMA20", "EMA 20"),
+        ("EMA50", "EMA 50"),
+        ("EMA200", "EMA 200")
+    ]
+
+    ema_fig = make_line_chart(
+        data.tail(250),
+        ema_columns,
+        "Fiyat ve Üssel Hareketli Ortalamalar"
+    )
+
+    st.plotly_chart(ema_fig, use_container_width=True)
+
+    # 6. DESTEK VE DİRENÇ
+
+    st.markdown("---")
+    st.subheader("🎯 Destek ve Direnç")
+
+    support = get_value(last, "Support")
+    resistance = get_value(last, "Resistance")
+
+    d1, d2, d3 = st.columns(3)
+
+    d1.metric(
+        "Son fiyat",
+        f"${price:,.2f}"
+    )
+
+    d2.metric(
+        "Destek seviyesi",
+        f"${support:,.2f}" if support is not None else "—"
+    )
+
+    d3.metric(
+        "Direnç seviyesi",
+        f"${resistance:,.2f}" if resistance is not None else "—"
+    )
+
+    if support is not None and resistance is not None and resistance > support:
+        position = (price - support) / (resistance - support)
+        position = max(0, min(1, position))
+
+        st.write("Fiyatın destek ve direnç aralığındaki konumu")
+        st.progress(position)
+        st.caption(f"Aralık içindeki konum: %{position * 100:.1f}")
+
+    # 7. TEKNİK KOŞULLAR
+
+    st.markdown("---")
+    st.subheader("🧠 Teknik Koşullar")
+
+    score = result.get("score", 0)
+    st.metric("Toplam teknik puan", f"{score}/6")
 
     for condition, passed in result.get("conditions", {}).items():
         if passed:
@@ -603,14 +890,109 @@ with tab2:
         else:
             st.warning(f"○ {condition}")
 
+    # 8. FORMASYONLAR
+
     st.markdown("---")
-    st.subheader("Mum Formasyonları")
+    st.subheader("🕯️ Mum Formasyonları")
 
     if result.get("patterns"):
         for pattern in result["patterns"]:
             st.info(pattern)
     else:
         st.write("Tanınan bir formasyon bulunamadı.")
+
+    # 9. ŞİRKET FİNANSALLARI
+
+    st.markdown("---")
+    st.title("🏢 Şirket Finansal Verileri")
+
+    with st.spinner("Şirket finansalları yükleniyor..."):
+        financials = load_financials(symbol)
+
+    if financials:
+
+        st.caption(
+            financials.get("longName", symbol)
+        )
+
+        st.subheader("Şirketin büyüklüğü ve geliri")
+
+        f1, f2, f3 = st.columns(3)
+
+        f1.metric(
+            "Piyasa Değeri",
+            format_money(financials.get("marketCap"))
+        )
+
+        f2.metric(
+            "Yıllık Gelir",
+            format_money(financials.get("totalRevenue"))
+        )
+
+        f3.metric(
+            "Brüt Kâr",
+            format_money(financials.get("grossProfits"))
+        )
+
+        st.markdown("---")
+        st.subheader("Kârlılık ve Borç Durumu")
+
+        f4, f5, f6 = st.columns(3)
+
+        f4.metric(
+            "Net Kâr",
+            format_money(financials.get("netIncomeToCommon"))
+        )
+
+        f5.metric(
+            "Toplam Borç",
+            format_money(financials.get("totalDebt"))
+        )
+
+        f6.metric(
+            "Serbest Nakit Akışı",
+            format_money(financials.get("freeCashflow"))
+        )
+
+        st.markdown("---")
+        st.subheader("Finansal Oranlar")
+
+        f7, f8, f9 = st.columns(3)
+
+        f7.metric(
+            "F/K Oranı",
+            f"{financials.get('trailingPE'):,.2f}"
+            if isinstance(financials.get("trailingPE"), (int, float))
+            else "Veri yok"
+        )
+
+        f8.metric(
+            "Kâr Marjı",
+            format_percent(financials.get("profitMargins"))
+        )
+
+        f9.metric(
+            "Özsermaye Kârlılığı",
+            format_percent(financials.get("returnOnEquity"))
+        )
+
+        st.caption(
+            "Finansal veriler Yahoo Finance üzerinden alınır. "
+            "Bazı şirketlerde belirli veriler bulunmayabilir."
+        )
+
+    else:
+        st.warning(
+            "Şirket finansal verileri şu anda alınamadı."
+        )
+
+    st.markdown("---")
+
+    st.info(
+        "Teknik puan ve göstergeler geçmiş fiyat verilerinden hesaplanır. "
+        "Bunlar tek başına alım veya satım sinyali değildir. "
+        "Finansal veriler de şirketin gelecekteki performansını garanti etmez."
+    )
 
 
 # HABERLER
