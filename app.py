@@ -2,9 +2,7 @@ import streamlit as st
 import pandas as pd
 import yfinance as yf
 import plotly.graph_objects as go
-from datetime import datetime
-
-from indicators import analyze, add_indicators
+from indicators import add_indicators
 
 st.set_page_config(
     page_title="WallMind AI",
@@ -13,177 +11,113 @@ st.set_page_config(
 )
 
 st.title("📈 WallMind AI")
-st.caption("ABD Borsası Akıllı Hisse Tarama Paneli")
+st.caption("NASDAQ Hisse Arama ve Eğitim Paneli")
 
 st.warning(
-    "Eğitim amaçlı teknik analiz aracıdır. "
-    "Alım-satım tavsiyesi veya kazanç garantisi vermez."
+    "Bu uygulama eğitim amaçlıdır. "
+    "Alım-satım tavsiyesi vermez."
 )
 
-with st.sidebar:
-    st.header("Tarama Ayarları")
+@st.cache_data(ttl=3600)
+def load_nasdaq_list():
+    url = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
 
-    ticker_text = st.text_area(
-        "Hisse sembolleri",
-        "AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA",
-        height=180
+    df = pd.read_csv(
+        url,
+        sep="|",
+        on_bad_lines="skip"
     )
 
-    period = st.selectbox(
-        "Geçmiş veri",
-        ["3mo", "6mo", "1y", "2y"],
-        index=2
-    )
+    df = df.dropna(subset=["Symbol", "Security Name"])
+    df = df[df["Symbol"] != "File Creation Time"]
+    df = df[df["Test Issue"] == "N"]
 
-    run = st.button(
-        "🚀 Tüm Hisseleri Tara",
-        type="primary",
-        use_container_width=True
-    )
+    return df
 
-tickers = list(dict.fromkeys(
-    t.strip().upper()
-    for t in ticker_text.replace("\n", ",").split(",")
-    if t.strip()
-))
-
-if not tickers:
-    st.info("Lütfen hisse sembolü gir.")
+try:
+    stocks = load_nasdaq_list()
+    st.success(f"NASDAQ sembol listesi yüklendi: {len(stocks)} kayıt")
+except Exception as e:
+    st.error(f"NASDAQ listesi yüklenemedi: {e}")
     st.stop()
 
-if "results" not in st.session_state:
-    st.session_state.results = None
+st.subheader("🔎 Hisse Ara")
 
-if run or st.session_state.results is None:
+query = st.text_input(
+    "Şirket adı veya hisse sembolü yaz",
+    placeholder="Örnek: NVIDIA veya NVDA"
+).strip()
 
-    rows = []
-    frames = {}
+if query:
+    matches = stocks[
+        stocks["Symbol"].str.contains(query, case=False, na=False)
+        | stocks["Security Name"].str.contains(query, case=False, na=False)
+    ].head(100)
 
-    progress = st.progress(0)
-    status = st.empty()
+    if matches.empty:
+        st.warning("Eşleşen hisse bulunamadı.")
+        st.stop()
 
-    for i, symbol in enumerate(tickers):
-
-        status.write(f"Analiz ediliyor: {symbol}")
-
-        try:
-            hist = yf.Ticker(symbol).history(
-                period=period,
-                interval="1d",
-                auto_adjust=True
-            )
-
-            result = analyze(hist)
-
-            if result and "Kapanış ($)" in result:
-                rows.append({
-                    "Hisse": symbol,
-                    **result
-                })
-                frames[symbol] = hist
-
-        except Exception:
-            pass
-
-        progress.progress((i + 1) / len(tickers))
-
-    progress.empty()
-    status.empty()
-
-    st.session_state.results = (
-        pd.DataFrame(rows),
-        frames
-    )
-
-if st.session_state.results is None:
-    st.stop()
-
-df, frames = st.session_state.results
-
-if df.empty:
-    st.error("Geçerli analiz sonucu bulunamadı.")
-    st.stop()
-
-st.caption(
-    "Son tarama: " +
-    datetime.now().strftime("%d.%m.%Y %H:%M")
-)
-
-st.subheader("📊 Piyasa Tarama Sonuçları")
-
-st.dataframe(
-    df,
-    use_container_width=True,
-    hide_index=True
-)
-
-st.subheader("⭐ Olumlu Teknik Görünüm")
-
-positive = df[
-    df["Teknik puan"] >= 2
-].sort_values(
-    "Teknik puan",
-    ascending=False
-)
-
-if positive.empty:
-    st.info("Şu anda olumlu teknik puana sahip hisse bulunamadı.")
-else:
-    st.dataframe(
-        positive,
-        use_container_width=True,
-        hide_index=True
-    )
-
-st.divider()
-
-st.subheader("📈 Hisse Grafikleri")
-
-if frames:
+    options = {
+        f"{row.Symbol} — {row['Security Name']}": row.Symbol
+        for _, row in matches.iterrows()
+    }
 
     selected = st.selectbox(
-        "İncelenecek hisse",
-        list(frames.keys())
+        "Bulunan hisseler",
+        list(options.keys())
     )
 
-    hist = add_indicators(
-        frames[selected].copy()
-    )
+    symbol = options[selected]
 
-    fig = go.Figure()
+    if st.button("Hisse Verilerini Getir"):
+        with st.spinner("Geçmiş veriler alınıyor..."):
+            try:
+                data = yf.Ticker(symbol).history(
+                    period="1y",
+                    interval="1d",
+                    auto_adjust=True
+                )
 
-    fig.add_trace(go.Candlestick(
-        x=hist.index,
-        open=hist["Open"],
-        high=hist["High"],
-        low=hist["Low"],
-        close=hist["Close"],
-        name=selected
-    ))
+                if data.empty:
+                    st.error("Bu sembol için veri bulunamadı.")
+                    st.stop()
 
-    fig.add_trace(go.Scatter(
-        x=hist.index,
-        y=hist["EMA20"],
-        name="EMA 20"
-    ))
+                data = add_indicators(data)
 
-    fig.add_trace(go.Scatter(
-        x=hist.index,
-        y=hist["EMA50"],
-        name="EMA 50"
-    ))
+                st.subheader(f"{symbol} — Geçmiş Veriler")
 
-    fig.update_layout(
-        height=550,
-        xaxis_rangeslider_visible=False
-    )
+                st.metric(
+                    "Son kapanış",
+                    f"${data['Close'].iloc[-1]:.2f}"
+                )
 
-    st.plotly_chart(
-        fig,
-        use_container_width=True
-    )
+                st.line_chart(
+                    data[["Close", "EMA20", "EMA50"]]
+                )
 
-st.caption(
-    "WallMind AI | Teknik analiz ve sanal takip. "
-    "Veriler gecikmeli veya eksik olabilir."
-)
+                st.subheader("Teknik göstergeler")
+                st.dataframe(data.tail(10), use_container_width=True)
+
+                fig = go.Figure(data=[
+                    go.Candlestick(
+                        x=data.index,
+                        open=data["Open"],
+                        high=data["High"],
+                        low=data["Low"],
+                        close=data["Close"],
+                        name=symbol
+                    )
+                ])
+
+                fig.update_layout(
+                    title=f"{symbol} Fiyat Grafiği",
+                    xaxis_rangeslider_visible=False
+                )
+
+                st.plotly_chart(fig, use_container_width=True)
+
+            except Exception as e:
+                st.error(f"Veri alınırken hata oluştu: {e}")
+else:
+    st.info("Başlamak için şirket adı veya sembol yaz.")
