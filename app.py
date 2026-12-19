@@ -4,7 +4,7 @@ import yfinance as yf
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from indicators import add_indicators, analyze
-from datetime import datetime, timedelta
+from datetime import datetime
 
 st.set_page_config(
     page_title="WallMind AI",
@@ -34,9 +34,6 @@ st.markdown("""
 h1, h2, h3 {
     color: #e5e7eb;
 }
-div[data-testid="stTabs"] button {
-    font-weight: 600;
-}
 </style>
 """, unsafe_allow_html=True)
 
@@ -48,9 +45,11 @@ div[data-testid="stTabs"] button {
 @st.cache_data(ttl=3600)
 def load_nasdaq():
     url = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
+
     df = pd.read_csv(url, sep="|")
     df = df[df["Test Issue"] == "N"]
     df = df[df["Symbol"].notna()]
+
     return df[["Symbol", "Security Name"]].copy()
 
 
@@ -122,7 +121,7 @@ def get_value(row, column):
 # -------------------------
 
 st.title("📈 WALLMIND AI")
-st.caption("Akıllı piyasa araştırma ve teknik analiz paneli")
+st.caption("NASDAQ • Teknik Analiz • Piyasa Araştırma Paneli")
 st.markdown("---")
 
 
@@ -142,7 +141,7 @@ except Exception:
 # -------------------------
 
 with st.sidebar:
-    st.header("⚙️ Ayarlar")
+    st.header("⚙️ Panel Ayarları")
 
     search = st.text_input(
         "Hisse veya şirket ara",
@@ -170,7 +169,7 @@ with st.sidebar:
     symbol = st.selectbox("Hisse seç", choices)
 
     interval_choice = st.selectbox(
-        "Grafik türü",
+        "Grafik periyodu",
         ["Günlük", "15 Dakikalık"]
     )
 
@@ -208,11 +207,11 @@ if len(df) < 3:
     st.error("Grafik için yeterli veri yok.")
     st.stop()
 
-# Teknik göstergeler
 try:
     data = add_indicators(df.copy())
-except Exception:
-    data = df.copy()
+except Exception as e:
+    st.error(f"Teknik göstergeler hesaplanamadı: {e}")
+    st.stop()
 
 try:
     result = analyze(df.copy())
@@ -252,11 +251,21 @@ c1.metric(
 
 rsi = get_value(last, "RSI")
 macd = get_value(last, "MACD")
-adx = get_value(last, "ADX")
 
-c2.metric("RSI", f"{rsi:.2f}" if rsi is not None else "—")
-c3.metric("MACD", f"{macd:.3f}" if macd is not None else "—")
-c4.metric("Teknik puan", f"{result.get('score', 0)}/6")
+c2.metric(
+    "RSI",
+    f"{rsi:.2f}" if rsi is not None else "—"
+)
+
+c3.metric(
+    "MACD",
+    f"{macd:.3f}" if macd is not None else "—"
+)
+
+c4.metric(
+    "Teknik puan",
+    f"{result.get('score', 0)}/6"
+)
 
 
 # -------------------------
@@ -273,87 +282,48 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 
 
 # ==================================================
-# TEK ANA GRAFİK
+# TEK ANA GRAFİK: FİYAT + HACİM
 # ==================================================
 
 with tab1:
 
     st.subheader("Fiyat ve Hacim")
 
-    # Tarih sınırları
-    min_date = data.index.min().date()
-    max_date = data.index.max().date()
+    chart_data = data.copy()
 
-    default_start = max(
-        min_date,
-        max_date - timedelta(days=90)
-    )
-
-    # Tarih seçimi
-    st.markdown("**İncelemek istediğin tarih aralığı**")
-
-    date_col1, date_col2 = st.columns(2)
-
-    with date_col1:
-        start_date = st.date_input(
-            "Başlangıç tarihi",
-            value=default_start,
-            min_value=min_date,
-            max_value=max_date,
-            key="start_date"
-        )
-
-    with date_col2:
-        end_date = st.date_input(
-            "Bitiş tarihi",
-            value=max_date,
-            min_value=min_date,
-            max_value=max_date,
-            key="end_date"
-        )
-
-    if start_date > end_date:
-        st.error("Başlangıç tarihi bitiş tarihinden sonra olamaz.")
+    if chart_data.empty:
+        st.warning("Grafik verisi bulunamadı.")
         st.stop()
 
-    # Tarih filtresi
-    filtered = data.loc[
-        (data.index.date >= start_date)
-        & (data.index.date <= end_date)
-    ].copy()
-
-    if filtered.empty:
-        st.warning("Bu tarih aralığında veri bulunamadı.")
-        st.stop()
-
-    # Grafik
+    # Tek grafik penceresi, iki bölüm:
+    # Üst bölüm fiyat, alt bölüm hacim.
     fig = make_subplots(
         rows=2,
         cols=1,
         shared_xaxes=True,
         vertical_spacing=0.025,
-        row_heights=[0.75, 0.25],
+        row_heights=[0.78, 0.22],
         subplot_titles=("Fiyat", "İşlem Hacmi")
     )
 
     # Mum grafiği
     fig.add_trace(
         go.Candlestick(
-            x=filtered.index,
-            open=filtered["Open"],
-            high=filtered["High"],
-            low=filtered["Low"],
-            close=filtered["Close"],
+            x=chart_data.index,
+            open=chart_data["Open"],
+            high=chart_data["High"],
+            low=chart_data["Low"],
+            close=chart_data["Close"],
             name="Fiyat",
             increasing_line_color="#00c98d",
             decreasing_line_color="#f05260",
             increasing_fillcolor="#00c98d",
             decreasing_fillcolor="#f05260",
             hovertemplate=(
-                "Tarih: %{x|%d.%m.%Y %H:%M}<br>"
+                "Tarih: %{x|%d.%m.%Y}<br>"
                 "Açılış: $%{open:.2f}<br>"
-                "Yüksek: $%{high:.2f}<br>"
-                "Düşük: $%{low:.2f}<br>"
+                "En yüksek: $%{high:.2f}<br>"
+                "En düşük: $%{low:.2f}<br>"
                 "Kapanış: $%{close:.2f}"
                 "<extra></extra>"
             )
@@ -366,23 +336,21 @@ with tab1:
     volume_colors = [
         "#00c98d" if close >= open_price else "#f05260"
         for close, open_price in zip(
-            filtered["Close"],
-            filtered["Open"]
+            chart_data["Close"],
+            chart_data["Open"]
         )
     ]
 
     # Hacim çubukları
     fig.add_trace(
         go.Bar(
-            x=filtered.index,
-            y=filtered["Volume"],
+            x=chart_data.index,
+            y=chart_data["Volume"],
             name="Hacim",
             marker_color=volume_colors,
-            customdata=filtered["Close"],
             hovertemplate=(
-                "Tarih: %{x|%d.%m.%Y %H:%M}<br>"
-                "Hacim: %{y:,.0f}<br>"
-                "Kapanış fiyatı: $%{customdata:.2f}"
+                "Tarih: %{x|%d.%m.%Y}<br>"
+                "Hacim: %{y:,.0f}"
                 "<extra></extra>"
             )
         ),
@@ -390,54 +358,97 @@ with tab1:
         col=1
     )
 
-    # Grafik görünümü
-    fig.update_layout(
-        height=720,
-        template="plotly_dark",
-        paper_bgcolor="#080d18",
-        plot_bgcolor="#080d18",
-        hovermode="x unified",
-        dragmode="zoom",
-        showlegend=False,
-        margin=dict(l=15, r=15, t=55, b=15),
-        font=dict(color="#e5e7eb"),
-        xaxis_rangeslider_visible=False
-    )
-
     # Tarih kısayolları
     if interval == "1d":
-        buttons = [
-            dict(count=1, label="1A", step="month", stepmode="backward"),
-            dict(count=3, label="3A", step="month", stepmode="backward"),
-            dict(count=6, label="6A", step="month", stepmode="backward"),
-            dict(count=1, label="1Y", step="year", stepmode="backward"),
-            dict(count=5, label="5Y", step="year", stepmode="backward"),
-            dict(label="Tümü", step="all")
+        range_buttons = [
+            dict(
+                count=1,
+                label="1A",
+                step="month",
+                stepmode="backward"
+            ),
+            dict(
+                count=3,
+                label="3A",
+                step="month",
+                stepmode="backward"
+            ),
+            dict(
+                count=6,
+                label="6A",
+                step="month",
+                stepmode="backward"
+            ),
+            dict(
+                count=1,
+                label="1Y",
+                step="year",
+                stepmode="backward"
+            ),
+            dict(
+                count=5,
+                label="5Y",
+                step="year",
+                stepmode="backward"
+            ),
+            dict(
+                label="Tümü",
+                step="all"
+            )
         ]
     else:
-        buttons = [
-            dict(count=1, label="1G", step="day", stepmode="backward"),
-            dict(count=5, label="5G", step="day", stepmode="backward"),
-            dict(count=1, label="1A", step="month", stepmode="backward"),
-            dict(count=3, label="3A", step="month", stepmode="backward"),
-            dict(label="Tümü", step="all")
+        range_buttons = [
+            dict(
+                count=1,
+                label="1G",
+                step="day",
+                stepmode="backward"
+            ),
+            dict(
+                count=5,
+                label="5G",
+                step="day",
+                stepmode="backward"
+            ),
+            dict(
+                count=1,
+                label="1A",
+                step="month",
+                stepmode="backward"
+            ),
+            dict(
+                count=3,
+                label="3A",
+                step="month",
+                stepmode="backward"
+            ),
+            dict(
+                label="Tümü",
+                step="all"
+            )
         ]
 
     fig.update_layout(
-        xaxis=dict(
-            rangeselector=dict(
-                buttons=buttons,
-                bgcolor="#152238",
-                activecolor="#176b50",
-                font=dict(color="#ffffff")
-            ),
-            rangeslider=dict(
-                visible=False
-            )
-        )
+        template="plotly_dark",
+        height=720,
+        paper_bgcolor="#080d18",
+        plot_bgcolor="#080d18",
+        hovermode="x",
+        dragmode="pan",
+        showlegend=False,
+        margin=dict(l=15, r=65, t=80, b=25),
+        font=dict(color="#e5e7eb")
     )
 
+    # Tarih butonları ve alt kaydırıcı
     fig.update_xaxes(
+        type="date",
+        rangeselector=dict(
+            buttons=range_buttons,
+            bgcolor="#152238",
+            activecolor="#176b50",
+            font=dict(color="white")
+        ),
         showgrid=True,
         gridcolor="#26364f",
         showspikes=True,
@@ -445,12 +456,40 @@ with tab1:
         spikesnap="cursor"
     )
 
-    fig.update_yaxes(
-        showgrid=True,
-        gridcolor="#26364f",
-        side="right"
+    # Kaydırıcıyı yalnızca alt tarih ekseninde göster
+    fig.update_xaxes(
+        rangeslider=dict(
+            visible=True,
+            thickness=0.07,
+            bgcolor="#101827",
+            bordercolor="#26364f"
+        ),
+        row=2,
+        col=1
     )
 
+    # Fiyat ekseni sağda
+    fig.update_yaxes(
+        title_text="Fiyat ($)",
+        side="right",
+        showgrid=True,
+        gridcolor="#26364f",
+        row=1,
+        col=1
+    )
+
+    # Hacim ekseni
+    fig.update_yaxes(
+        title_text="Hacim",
+        side="right",
+        showgrid=True,
+        gridcolor="#26364f",
+        tickformat="~s",
+        row=2,
+        col=1
+    )
+
+    # Grafiği göster
     st.plotly_chart(
         fig,
         use_container_width=True,
@@ -458,23 +497,24 @@ with tab1:
             "scrollZoom": True,
             "displayModeBar": True,
             "displaylogo": False,
-            "modeBarButtonsToAdd": [
-                "drawline",
-                "drawrect",
-                "eraseshape"
+            "modeBarButtonsToRemove": [
+                "select2d",
+                "lasso2d",
+                "zoom2d",
+                "autoScale2d"
             ],
             "doubleClick": "reset"
         }
     )
 
     st.caption(
-        "Grafiği yakınlaştırmak için sürükle. "
-        "Uzaklaştırmak için araç çubuğunu kullan. "
-        "Çift tıklayarak görünümü sıfırla."
+        "Basılı tutup sağa-sola sürükleyerek grafiği kaydır. "
+        "Fare tekerleğiyle yakınlaştır. "
+        "Alttaki tarih kaydırıcısını kullanarak dönem değiştir."
     )
 
     st.markdown("---")
-    st.subheader("Son Hacim Bilgisi")
+    st.subheader("Son Hacim Bilgileri")
 
     volume = get_value(last, "Volume")
     volume_avg = get_value(last, "VolumeAvg20")
@@ -530,7 +570,7 @@ with tab2:
 
             if value is None:
                 text_value = "—"
-            elif column in ["OBV", "Volume"]:
+            elif column == "OBV":
                 text_value = f"{value:,.0f}"
             else:
                 text_value = f"{value:,.2f}"
@@ -696,7 +736,9 @@ with tab5:
                 hide_index=True
             )
         else:
-            st.warning("Belirlenen koşulları sağlayan hisse bulunamadı.")
+            st.warning(
+                "Belirlenen koşulları sağlayan hisse bulunamadı."
+            )
 
 
 # -------------------------
