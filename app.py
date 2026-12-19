@@ -21,10 +21,10 @@ st.markdown("""
 [data-testid="stSidebar"] {
     background-color: #101827;
 }
-.metric-card {
+[data-testid="stMetric"] {
     background: #111c2e;
     border: 1px solid #26364f;
-    padding: 18px;
+    padding: 15px;
     border-radius: 12px;
 }
 h1, h2, h3 {
@@ -45,8 +45,7 @@ def load_nasdaq():
 
 @st.cache_data(ttl=300)
 def load_stock(symbol, period, interval):
-    ticker = yf.Ticker(symbol)
-    data = ticker.history(
+    data = yf.Ticker(symbol).history(
         period=period,
         interval=interval,
         auto_adjust=True
@@ -57,38 +56,76 @@ def load_stock(symbol, period, interval):
 @st.cache_data(ttl=900)
 def load_news(symbol):
     try:
-        news = yf.Ticker(symbol).news
+        articles = yf.Ticker(symbol).get_news(count=10)
         results = []
 
-        for item in news[:8]:
+        for item in articles:
             content = item.get("content", {})
-            title = content.get("title")
 
-            if title:
-                results.append(title)
+            title = content.get("title", "Başlıksız haber")
+            summary = content.get("summary") or ""
+            description = content.get("description") or ""
+
+            provider = content.get("provider") or {}
+            source = provider.get(
+                "displayName",
+                "Kaynak belirtilmemiş"
+            )
+
+            url_data = (
+                content.get("clickThroughUrl")
+                or content.get("canonicalUrl")
+                or {}
+            )
+
+            url = (
+                url_data.get("url", "")
+                if isinstance(url_data, dict)
+                else ""
+            )
+
+            published = (
+                content.get("pubDate")
+                or content.get("displayTime")
+                or "Tarih belirtilmemiş"
+            )
+
+            results.append({
+                "title": title,
+                "summary": summary,
+                "description": description,
+                "source": source,
+                "url": url,
+                "published": published
+            })
 
         return results
+
     except Exception:
         return []
 
 
+# NASDAQ verisi
 st.title("📈 WALLMIND AI")
-st.caption("NASDAQ • Teknik Analiz • Piyasa Araştırma Paneli")
-
+st.caption(
+    "NASDAQ • Teknik Analiz • Piyasa Araştırma Paneli"
+)
 st.markdown("---")
 
 try:
     nasdaq = load_nasdaq()
-except Exception as e:
-    st.error("NASDAQ listesi yüklenemedi. İnternet bağlantısını kontrol et.")
+except Exception:
+    st.error("NASDAQ listesi yüklenemedi.")
     st.stop()
 
+
+# Sol menü
 with st.sidebar:
     st.header("⚙️ Panel Ayarları")
 
     search = st.text_input(
         "Hisse veya şirket ara",
-        placeholder="Örn: Apple veya AAPL"
+        placeholder="Apple veya AAPL"
     ).strip().upper()
 
     if search:
@@ -127,6 +164,8 @@ with st.sidebar:
     st.caption("Veri kaynağı: Yahoo Finance")
     st.caption("Veriler gecikmeli veya eksik olabilir.")
 
+
+# Seçilen hisse
 st.subheader(f"📊 {symbol} Analiz Ekranı")
 
 with st.spinner("Piyasa verileri yükleniyor..."):
@@ -140,15 +179,20 @@ if isinstance(df.columns, pd.MultiIndex):
     df.columns = df.columns.get_level_values(0)
 
 required = ["Open", "High", "Low", "Close", "Volume"]
+
 if not all(col in df.columns for col in required):
     st.error("Gerekli fiyat verileri bulunamadı.")
     st.stop()
 
 df = df.dropna(subset=["Open", "High", "Low", "Close"])
 
+if len(df) < 3:
+    st.error("Grafik için yeterli veri bulunamadı.")
+    st.stop()
+
 data = add_indicators(df)
 last = data.iloc[-1]
-previous = data.iloc[-2] if len(data) > 1 else last
+previous = data.iloc[-2]
 
 change = (
     (last["Close"] - previous["Close"])
@@ -181,15 +225,18 @@ c4.metric(
     f"{result['score']}/6"
 )
 
-st.markdown("---")
 
-tab1, tab2, tab3, tab4 = st.tabs([
+# Sekmeler
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "📈 Grafik",
     "🧠 Teknik Analiz",
     "📰 Haberler",
-    "📋 Ham Veriler"
+    "📋 Ham Veriler",
+    "🔎 NASDAQ Tarayıcı"
 ])
 
+
+# GRAFİK
 with tab1:
     st.subheader("Fiyat ve Mum Grafiği")
 
@@ -272,7 +319,8 @@ with tab1:
         go.Scatter(
             x=data.index,
             y=data["MACD"],
-            name="MACD"
+            name="MACD",
+            mode="lines"
         ),
         row=3, col=1
     )
@@ -281,7 +329,8 @@ with tab1:
         go.Scatter(
             x=data.index,
             y=data["MACD_Signal"],
-            name="MACD Sinyal"
+            name="MACD Sinyal",
+            mode="lines"
         ),
         row=3, col=1
     )
@@ -324,6 +373,8 @@ with tab1:
 
     st.plotly_chart(volume_fig, use_container_width=True)
 
+
+# TEKNİK ANALİZ
 with tab2:
     st.subheader("Teknik Koşullar")
 
@@ -334,7 +385,6 @@ with tab2:
             st.warning(f"○ {condition}")
 
     st.markdown("---")
-
     st.subheader("Diğer Göstergeler")
 
     a, b, c = st.columns(3)
@@ -361,15 +411,8 @@ with tab2:
         f"${last['VWAP']:.2f}" if pd.notna(last["VWAP"]) else "—"
     )
 
-    b.metric(
-        "Destek",
-        f"${last['Support']:.2f}"
-    )
-
-    c.metric(
-        "Direnç",
-        f"${last['Resistance']:.2f}"
-    )
+    b.metric("Destek", f"${last['Support']:.2f}")
+    c.metric("Direnç", f"${last['Resistance']:.2f}")
 
     st.markdown("---")
     st.subheader("Mum Formasyonları")
@@ -378,29 +421,55 @@ with tab2:
         for pattern in result["patterns"]:
             st.info(pattern)
     else:
-        st.write("Son mumlarda tanınan bir formasyon bulunamadı.")
+        st.write("Tanınan bir mum formasyonu bulunamadı.")
 
     st.caption(
-        "Teknik koşul puanı geçmiş fiyat verilerinden hesaplanır. "
-        "Tek başına gelecekteki fiyat hareketini göstermez."
+        "Teknik puan geçmiş fiyat verilerine dayanır; "
+        "gelecekteki performansı garanti etmez."
     )
 
+
+# HABERLER
 with tab3:
-    st.subheader("Şirket Haberleri")
+    st.subheader("📰 Detaylı Şirket Haberleri")
 
     news = load_news(symbol)
 
     if news:
-        for headline in news:
-            st.markdown(f"- {headline}")
+        for article in news:
+            with st.expander(article["title"]):
+                st.caption(
+                    f"Kaynak: {article['source']} | "
+                    f"Tarih: {article['published']}"
+                )
+
+                if article["summary"]:
+                    st.markdown("**Haber özeti**")
+                    st.write(article["summary"])
+
+                if article["description"]:
+                    st.markdown("**Açıklama**")
+                    st.write(article["description"])
+
+                if not article["summary"] and not article["description"]:
+                    st.info(
+                        "Yayıncı ayrıntılı özet sağlamamış."
+                    )
+
+                if article["url"]:
+                    st.markdown(
+                        f"[Haberi kaynağında oku]({article['url']})"
+                    )
     else:
-        st.info("Şu anda haber başlığı alınamadı.")
+        st.warning("Şu anda haber verisi alınamadı.")
 
     st.caption(
-        "Bu sürüm haberleri listeler; henüz yapay zekâ ile "
-        "haber yorumu veya duygu analizi yapmaz."
+        "Bu sürüm haberleri ve yayıncının sağladığı özetleri gösterir. "
+        "Henüz yapay zekâ haber yorumu yapmaz."
     )
 
+
+# HAM VERİLER
 with tab4:
     st.subheader("Son Fiyat Verileri")
 
@@ -415,10 +484,112 @@ with tab4:
         use_container_width=True
     )
 
+
+# NASDAQ TARAYICI
+with tab5:
+    st.subheader("🔎 NASDAQ Teknik Tarayıcı")
+
+    st.write(
+        "Seçilen NASDAQ şirketlerini geçmiş fiyat verileriyle "
+        "inceler ve teknik koşulları sağlayanları listeler."
+    )
+
+    scan_limit = st.selectbox(
+        "Tarama kapsamı",
+        [30, 50, 100],
+        index=0
+    )
+
+    if st.button("🚀 Taramayı Başlat", type="primary"):
+        step = max(1, len(nasdaq) // scan_limit)
+
+        scan_symbols = (
+            nasdaq["Symbol"]
+            .iloc[::step]
+            .head(scan_limit)
+            .tolist()
+        )
+
+        progress = st.progress(0)
+        status = st.empty()
+
+        candidates = []
+        checked = 0
+
+        for i, ticker_symbol in enumerate(scan_symbols):
+            status.write(
+                f"İnceleniyor: {ticker_symbol} "
+                f"({i + 1}/{len(scan_symbols)})"
+            )
+
+            try:
+                stock_data = load_stock(
+                    ticker_symbol,
+                    "6mo",
+                    "1d"
+                )
+
+                if not stock_data.empty and len(stock_data) >= 50:
+                    scan_result = analyze(stock_data)
+
+                    if scan_result["score"] >= 4:
+                        candidates.append({
+                            "Sembol": ticker_symbol,
+                            "Puan": scan_result["score"],
+                            "Formasyonlar": ", ".join(
+                                scan_result["patterns"]
+                            ) or "Tanınan formasyon yok"
+                        })
+
+                checked += 1
+
+            except Exception:
+                pass
+
+            progress.progress((i + 1) / len(scan_symbols))
+
+        status.success(
+            f"Tarama tamamlandı. {checked} şirket incelendi."
+        )
+
+        candidates.sort(
+            key=lambda x: x["Puan"],
+            reverse=True
+        )
+
+        st.markdown("---")
+        st.subheader("📊 Teknik Araştırma Listesi")
+
+        if candidates:
+            st.caption(
+                "Bunlar teknik koşulları sağlayan araştırma "
+                "adaylarıdır; alım önerisi değildir."
+            )
+
+            st.dataframe(
+                pd.DataFrame(candidates[:4]),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.info(
+                "Bir şirketi ayrıntılı incelemek için sol menüden "
+                "sembolünü aratıp seçebilirsin."
+            )
+
+        else:
+            st.warning(
+                "Bu taramada belirlenen teknik koşulları "
+                "sağlayan şirket bulunamadı."
+            )
+
+
 st.markdown("---")
+
 st.caption(
-    f"WallMind AI • Son güncelleme: {datetime.now().strftime('%d.%m.%Y %H:%M')}"
+    f"WallMind AI • {datetime.now().strftime('%d.%m.%Y %H:%M')}"
 )
+
 st.caption(
     "Eğitim ve araştırma amaçlıdır. Yatırım tavsiyesi değildir."
 )
