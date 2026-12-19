@@ -1,569 +1,12 @@
-import streamlit as st
-import pandas as pd
-import yfinance as yf
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-from indicators import add_indicators, analyze
-from datetime import datetime
-
-st.set_page_config(
-    page_title="WallMind AI",
-    page_icon="📈",
-    layout="wide"
-)
-
-st.markdown("""
-<style>
-.stApp {
-    background: #080d18;
-    color: #e5e7eb;
-}
-[data-testid="stSidebar"] {
-    background: #101827;
-}
-[data-testid="stMetric"] {
-    background: #111c2e;
-    border: 1px solid #26364f;
-    padding: 13px;
-    border-radius: 12px;
-}
-h1, h2, h3 {
-    color: #e5e7eb;
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-# VERİ FONKSİYONLARI
-
-@st.cache_data(ttl=3600)
-def load_nasdaq():
-    url = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
-    df = pd.read_csv(url, sep="|")
-    df = df[df["Test Issue"] == "N"]
-    df = df[df["Symbol"].notna()]
-    return df[["Symbol", "Security Name"]].copy()
-
-
-@st.cache_data(ttl=300)
-def load_stock(symbol, period, interval):
-    df = yf.Ticker(symbol).history(
-        period=period,
-        interval=interval,
-        auto_adjust=True
-    )
-
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    return df
-
-
-@st.cache_data(ttl=300)
-def load_daily_summary(symbol):
-    df = yf.Ticker(symbol).history(
-        period="1mo",
-        interval="1d",
-        auto_adjust=True
-    )
-
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    return df
-
-
-@st.cache_data(ttl=900)
-def load_news(symbol):
-    try:
-        articles = yf.Ticker(symbol).get_news(count=10)
-        results = []
-
-        for item in articles:
-            content = item.get("content", {})
-            provider = content.get("provider") or {}
-
-            url_data = (
-                content.get("clickThroughUrl")
-                or content.get("canonicalUrl")
-                or {}
-            )
-
-            url = (
-                url_data.get("url", "")
-                if isinstance(url_data, dict)
-                else ""
-            )
-
-            results.append({
-                "title": content.get("title", "Başlıksız haber"),
-                "summary": content.get("summary") or "",
-                "description": content.get("description") or "",
-                "source": provider.get("displayName", "Bilinmiyor"),
-                "url": url,
-                "date": content.get("pubDate", "")
-            })
-
-        return results
-
-    except Exception:
-        return []
-
-
-def get_value(row, column):
-    value = row.get(column, None)
-
-    if value is None or pd.isna(value):
-        return None
-
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def period_summary(period_data):
-    if period_data is None or len(period_data) < 2:
-        return None
-
-    first_price = float(period_data["Close"].iloc[0])
-    last_price = float(period_data["Close"].iloc[-1])
-
-    if first_price == 0:
-        return None
-
-    change = (
-        (last_price - first_price) / first_price
-    ) * 100
-
-    return {
-        "change": change,
-        "highest": float(period_data["High"].max()),
-        "lowest": float(period_data["Low"].min()),
-        "volume": float(period_data["Volume"].sum()),
-        "close": last_price
-    }
-
-
-# BAŞLIK
-
-st.title("📈 WALLMIND AI")
-st.caption("NASDAQ • Teknik Analiz • Piyasa Araştırma Paneli")
-st.markdown("---")
-
-
-# NASDAQ LİSTESİ
-
-try:
-    nasdaq = load_nasdaq()
-except Exception:
-    st.error("NASDAQ listesi yüklenemedi.")
-    st.stop()
-
-
-# SOL MENÜ
-
-with st.sidebar:
-    st.header("⚙️ Panel Ayarları")
-
-    search = st.text_input(
-        "Hisse veya şirket ara",
-        placeholder="AAPL veya Apple"
-    ).strip().upper()
-
-    if search:
-        matches = nasdaq[
-            nasdaq["Symbol"].str.upper().str.contains(
-                search, na=False
-            )
-            | nasdaq["Security Name"].str.upper().str.contains(
-                search, na=False
-            )
-        ].head(50)
-
-        choices = matches["Symbol"].tolist()
-    else:
-        choices = ["AAPL", "MSFT", "NVDA", "AMZN", "TSLA"]
-
-    if not choices:
-        st.warning("Hisse bulunamadı.")
-        st.stop()
-
-    symbol = st.selectbox("Hisse seç", choices)
-
-    interval_choice = st.selectbox(
-        "Grafik periyodu",
-        ["Günlük", "15 Dakikalık"]
-    )
-
-    if interval_choice == "Günlük":
-        period = "5y"
-        interval = "1d"
-    else:
-        period = "60d"
-        interval = "15m"
-
-    st.caption("Veri kaynağı: Yahoo Finance")
-
-
-# HİSSE VERİLERİ
-
-with st.spinner(f"{symbol} verileri yükleniyor..."):
-    df = load_stock(symbol, period, interval)
-
-if df.empty:
-    st.error("Hisse verisi alınamadı.")
-    st.stop()
-
-required = ["Open", "High", "Low", "Close", "Volume"]
-
-if not all(column in df.columns for column in required):
-    st.error("Fiyat verilerinde eksik sütun var.")
-    st.stop()
-
-df = df.dropna(subset=["Open", "High", "Low", "Close"])
-
-if len(df) < 3:
-    st.error("Yeterli veri bulunamadı.")
-    st.stop()
-
-try:
-    data = add_indicators(df.copy())
-    result = analyze(df.copy())
-except Exception as e:
-    st.error(f"Analiz verileri hazırlanamadı: {e}")
-    st.stop()
-
-last = data.iloc[-1]
-previous = data.iloc[-2]
-
-price = float(last["Close"])
-previous_price = float(previous["Close"])
-
-change = (
-    (price - previous_price) / previous_price * 100
-    if previous_price else 0
-)
-
-
-# GÜNLÜK VE HAFTALIK ÖZET VERİSİ
-
-try:
-    daily_data = load_daily_summary(symbol)
-
-    if not daily_data.empty:
-        daily_data = daily_data.dropna(
-            subset=["Open", "High", "Low", "Close"]
-        )
-except Exception:
-    daily_data = pd.DataFrame()
-
-if len(daily_data) >= 2:
-    day_info = period_summary(daily_data.tail(2))
-    week_info = period_summary(daily_data.tail(6))
-else:
-    day_info = None
-    week_info = None
-
-
-# ÜST BİLGİLER
-
-st.subheader(f"{symbol} · Piyasa Özeti")
-
-c1, c2, c3, c4 = st.columns(4)
-
-c1.metric(
-    "Son fiyat",
-    f"${price:,.2f}",
-    f"{change:+.2f}%"
-)
-
-rsi = get_value(last, "RSI")
-macd = get_value(last, "MACD")
-
-c2.metric("RSI", f"{rsi:.2f}" if rsi is not None else "—")
-c3.metric("MACD", f"{macd:.3f}" if macd is not None else "—")
-c4.metric("Teknik puan", f"{result.get('score', 0)}/6")
-
-
-# SEKME YAPISI
-
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📈 Grafik",
-    "🧠 Teknik Analiz",
-    "📰 Haberler",
-    "📋 Veriler",
-    "🔎 NASDAQ Tarayıcı"
-])
-
-
-# GRAFİK
-
-with tab1:
-
-    st.subheader("Fiyat ve Hacim")
-
-    chart_data = data.copy()
-
-    fig = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.025,
-        row_heights=[0.78, 0.22],
-        subplot_titles=(
-            "Hisse Fiyatı (USD)",
-            "İşlem Hacmi (Hisse Adedi)"
-        )
-    )
-
-    fig.add_trace(
-        go.Candlestick(
-            x=chart_data.index,
-            open=chart_data["Open"],
-            high=chart_data["High"],
-            low=chart_data["Low"],
-            close=chart_data["Close"],
-            name="Fiyat",
-            increasing_line_color="#00c98d",
-            decreasing_line_color="#f05260",
-            increasing_fillcolor="#00c98d",
-            decreasing_fillcolor="#f05260",
-            hovertemplate=(
-                "<b>%{x|%d.%m.%Y}</b><br>"
-                "Açılış: <b>$%{open:,.2f}</b><br>"
-                "En yüksek: <b>$%{high:,.2f}</b><br>"
-                "En düşük: <b>$%{low:,.2f}</b><br>"
-                "Kapanış: <b>$%{close:,.2f}</b>"
-                "<extra></extra>"
-            )
-        ),
-        row=1,
-        col=1
-    )
-
-    volume_colors = [
-        "#00c98d" if close >= open_price else "#f05260"
-        for close, open_price in zip(
-            chart_data["Close"],
-            chart_data["Open"]
-        )
-    ]
-
-    fig.add_trace(
-        go.Bar(
-            x=chart_data.index,
-            y=chart_data["Volume"],
-            name="İşlem Hacmi",
-            marker_color=volume_colors,
-            hovertemplate=(
-                "<b>%{x|%d.%m.%Y}</b><br>"
-                "İşlem gören hisse: <b>%{y:,.0f}</b>"
-                "<extra></extra>"
-            )
-        ),
-        row=2,
-        col=1
-    )
-
-    # TARİH KISAYOLLARI
-
-    if interval == "1d":
-        buttons = [
-            dict(count=1, label="1G", step="day",
-                 stepmode="backward"),
-            dict(count=7, label="1H", step="day",
-                 stepmode="backward"),
-            dict(count=1, label="1A", step="month",
-                 stepmode="backward"),
-            dict(count=3, label="3A", step="month",
-                 stepmode="backward"),
-            dict(count=6, label="6A", step="month",
-                 stepmode="backward"),
-            dict(count=1, label="1Y", step="year",
-                 stepmode="backward"),
-            dict(count=5, label="5Y", step="year",
-                 stepmode="backward"),
-            dict(label="Tümü", step="all")
-        ]
-    else:
-        buttons = [
-            dict(count=1, label="1G", step="day",
-                 stepmode="backward"),
-            dict(count=7, label="1H", step="day",
-                 stepmode="backward"),
-            dict(count=1, label="1A", step="month",
-                 stepmode="backward"),
-            dict(count=3, label="3A", step="month",
-                 stepmode="backward"),
-            dict(label="Tümü", step="all")
-        ]
-
-    fig.update_layout(
-        template="plotly_dark",
-        height=600,
-        paper_bgcolor="#080d18",
-        plot_bgcolor="#080d18",
-        hovermode="closest",
-        dragmode="pan",
-        showlegend=False,
-        margin=dict(l=15, r=85, t=65, b=25),
-        font=dict(color="#e5e7eb"),
-        uirevision=f"{symbol}-{interval}"
-    )
-
-    fig.update_xaxes(
-        rangeselector=dict(
-            buttons=buttons,
-            bgcolor="#152238",
-            activecolor="#176b50",
-            font=dict(color="white")
-        ),
-        showgrid=True,
-        gridcolor="#26364f",
-        row=1,
-        col=1
-    )
-
-    fig.update_xaxes(
-        title_text="Tarih",
-        showgrid=True,
-        gridcolor="#26364f",
-        row=2,
-        col=1
-    )
-
-    fig.update_yaxes(
-        title_text="Fiyat (USD)",
-        side="right",
-        tickprefix="$",
-        tickformat=",.2f",
-        separatethousands=True,
-        showgrid=True,
-        gridcolor="#26364f",
-        row=1,
-        col=1
-    )
-
-    fig.update_yaxes(
-        title_text="Hisse adedi",
-        side="right",
-        tickformat=",.0f",
-        separatethousands=True,
-        showgrid=True,
-        gridcolor="#26364f",
-        row=2,
-        col=1
-    )
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "scrollZoom": True,
-            "displayModeBar": True,
-            "displaylogo": False,
-            "responsive": True,
-            "doubleClick": "reset",
-            "modeBarButtonsToRemove": [
-                "select2d",
-                "lasso2d",
-                "zoom2d",
-                "autoScale2d",
-                "drawline",
-                "drawrect",
-                "eraseshape"
-            ]
-        }
-    )
-
-    st.caption(
-        "Mumun üzerine geldiğinde açılış, yüksek, düşük ve kapanış "
-        "fiyatlarını görebilirsin. Basılı tutup sürükleyerek grafiği "
-        "kaydırabilirsin."
-    )
-
-    st.markdown("---")
-    st.subheader("Son Hacim Bilgileri")
-
-    volume = get_value(last, "Volume")
-    volume_avg = get_value(last, "VolumeAvg20")
-    volume_ratio = get_value(last, "VolumeRatio")
-
-    v1, v2, v3 = st.columns(3)
-
-    v1.metric(
-        "Son işlem hacmi",
-        f"{volume:,.0f}" if volume is not None else "—"
-    )
-
-    v2.metric(
-        "20 günlük ortalama",
-        f"{volume_avg:,.0f}" if volume_avg is not None else "—"
-    )
-
-    v3.metric(
-        "Hacim oranı",
-        f"{volume_ratio:.2f}x" if volume_ratio is not None else "—"
-    )
-
-    # SON GÜN VE HAFTA ÖZETİ
-
-    st.markdown("---")
-    st.subheader("📊 Son Gün ve Son Hafta Özeti")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        st.markdown("### Son işlem günü")
-
-        if day_info:
-            st.metric(
-                "Kapanış fiyatı",
-                f"${day_info['close']:,.2f}",
-                f"{day_info['change']:+.2f}%"
-            )
-
-            st.write(
-                f"En yüksek: **${float(daily_data.iloc[-1]['High']):,.2f}**"
-            )
-            st.write(
-                f"En düşük: **${float(daily_data.iloc[-1]['Low']):,.2f}**"
-            )
-            st.write(
-                f"İşlem hacmi: **{float(daily_data.iloc[-1]['Volume']):,.0f} hisse**"
-            )
-        else:
-            st.info("Günlük özet için yeterli veri yok.")
-
-    with col2:
-        st.markdown("### Son 5 işlem günü")
-
-        if week_info:
-            st.metric(
-                "Haftalık kapanış",
-                f"${week_info['close']:,.2f}",
-                f"{week_info['change']:+.2f}%"
-            )
-
-            st.write(
-                f"En yüksek: **${week_info['highest']:,.2f}**"
-            )
-            st.write(
-                f"En düşük: **${week_info['lowest']:,.2f}**"
-            )
-            st.write(
-                f"Toplam hacim: **{week_info['volume']:,.0f} hisse**"
-            )
-        else:
-            st.info("Haftalık özet için yeterli veri yok.")
-
-
 # TEKNİK ANALİZ
 
 with tab2:
 
-    st.subheader("Teknik Göstergeler")
+    st.subheader("🧠 WALLMIND AI | Detaylı Teknik Analiz")
+
+    # GÖSTERGE DEĞERLERİ
+
+    st.markdown("## 1. Teknik Gösterge Değerleri")
 
     indicators = [
         ("RSI", "RSI"),
@@ -589,13 +32,331 @@ with tab2:
                 text_value = "—"
             elif column == "OBV":
                 text_value = f"{value:,.0f}"
+            elif column in ["VWAP", "EMA20", "EMA50",
+                            "EMA200", "Support", "Resistance",
+                            "ATR"]:
+                text_value = f"${value:,.2f}"
             else:
                 text_value = f"{value:,.2f}"
 
             cols[j].metric(label, text_value)
 
     st.markdown("---")
-    st.subheader("Teknik Koşullar")
+
+    # RSI GRAFİĞİ
+
+    st.markdown("## 2. RSI Analizi")
+    st.caption("RSI, fiyat hareketlerinin momentumunu ölçer.")
+
+    if "RSI" in data.columns:
+
+        rsi_fig = go.Figure()
+
+        rsi_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data["RSI"],
+                name="RSI",
+                line=dict(color="#38bdf8", width=2)
+            )
+        )
+
+        rsi_fig.add_hline(
+            y=70,
+            line_dash="dash",
+            line_color="#f05260",
+            annotation_text="70 - Aşırı alım referansı"
+        )
+
+        rsi_fig.add_hline(
+            y=30,
+            line_dash="dash",
+            line_color="#00c98d",
+            annotation_text="30 - Aşırı satım referansı"
+        )
+
+        rsi_fig.add_hline(
+            y=50,
+            line_dash="dot",
+            line_color="#9ca3af"
+        )
+
+        rsi_fig.update_layout(
+            template="plotly_dark",
+            height=350,
+            paper_bgcolor="#080d18",
+            plot_bgcolor="#080d18",
+            yaxis=dict(range=[0, 100]),
+            margin=dict(l=15, r=15, t=30, b=20)
+        )
+
+        st.plotly_chart(rsi_fig, use_container_width=True)
+
+        rsi_value = get_value(last, "RSI")
+
+        if rsi_value is not None:
+            if rsi_value >= 70:
+                st.warning(
+                    f"RSI {rsi_value:.2f}: 70 üzerinde. "
+                    "Aşırı alım bölgesi olarak yorumlanabilir."
+                )
+            elif rsi_value <= 30:
+                st.warning(
+                    f"RSI {rsi_value:.2f}: 30 altında. "
+                    "Aşırı satım bölgesi olarak yorumlanabilir."
+                )
+            elif rsi_value >= 50:
+                st.info(
+                    f"RSI {rsi_value:.2f}: Momentum 50 seviyesinin üzerinde."
+                )
+            else:
+                st.info(
+                    f"RSI {rsi_value:.2f}: Momentum 50 seviyesinin altında."
+                )
+
+    st.caption(
+        "RSI tek başına fiyatın yönünü veya gelecekteki hareketini garanti etmez."
+    )
+
+    st.markdown("---")
+
+    # MACD GRAFİĞİ
+
+    st.markdown("## 3. MACD Analizi")
+    st.caption(
+        "MACD, hareketli ortalamalar üzerinden momentum değişimini inceler."
+    )
+
+    macd_signal_col = next(
+        (
+            col for col in ["MACD_signal", "MACD_Signal"]
+            if col in data.columns
+        ),
+        None
+    )
+
+    macd_hist_col = next(
+        (
+            col for col in ["MACD_hist", "MACD_Hist"]
+            if col in data.columns
+        ),
+        None
+    )
+
+    if macd_signal_col:
+
+        macd_fig = go.Figure()
+
+        macd_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data["MACD"],
+                name="MACD",
+                line=dict(color="#38bdf8", width=2)
+            )
+        )
+
+        macd_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data[macd_signal_col],
+                name="Sinyal",
+                line=dict(color="#f59e0b", width=2)
+            )
+        )
+
+        if macd_hist_col:
+            hist_colors = [
+                "#00c98d" if value >= 0 else "#f05260"
+                for value in data[macd_hist_col].fillna(0)
+            ]
+
+            macd_fig.add_trace(
+                go.Bar(
+                    x=data.index,
+                    y=data[macd_hist_col],
+                    name="Histogram",
+                    marker_color=hist_colors
+                )
+            )
+
+        macd_fig.update_layout(
+            template="plotly_dark",
+            height=400,
+            paper_bgcolor="#080d18",
+            plot_bgcolor="#080d18",
+            hovermode="x unified",
+            margin=dict(l=15, r=15, t=30, b=20)
+        )
+
+        st.plotly_chart(macd_fig, use_container_width=True)
+
+        macd_value = get_value(last, "MACD")
+        signal_value = get_value(last, macd_signal_col)
+
+        if macd_value is not None and signal_value is not None:
+            if macd_value > signal_value:
+                st.success(
+                    "MACD, sinyal çizgisinin üzerinde."
+                )
+            else:
+                st.warning(
+                    "MACD, sinyal çizgisinin altında."
+                )
+    else:
+        st.info(
+            "MACD sinyal sütunu bulunamadı. "
+            "indicators.py dosyasındaki sütun adını kontrol et."
+        )
+
+    st.markdown("---")
+
+    # HACİM ANALİZİ
+
+    st.markdown("## 4. İşlem Hacmi Analizi")
+
+    volume_fig = go.Figure()
+
+    volume_colors = [
+        "#00c98d" if close >= open_price else "#f05260"
+        for close, open_price in zip(
+            data["Close"], data["Open"]
+        )
+    ]
+
+    volume_fig.add_trace(
+        go.Bar(
+            x=data.index,
+            y=data["Volume"],
+            name="İşlem Hacmi",
+            marker_color=volume_colors
+        )
+    )
+
+    if "VolumeAvg20" in data.columns:
+        volume_fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data["VolumeAvg20"],
+                name="20 Dönem Ortalama",
+                line=dict(color="#f59e0b", width=2)
+            )
+        )
+
+    volume_fig.update_layout(
+        template="plotly_dark",
+        height=350,
+        paper_bgcolor="#080d18",
+        plot_bgcolor="#080d18",
+        hovermode="x unified",
+        margin=dict(l=15, r=15, t=30, b=20)
+    )
+
+    st.plotly_chart(volume_fig, use_container_width=True)
+
+    volume_value = get_value(last, "Volume")
+    volume_average = get_value(last, "VolumeAvg20")
+
+    if volume_value is not None and volume_average is not None:
+        if volume_value > volume_average:
+            st.success("Son hacim, 20 dönemlik ortalamanın üzerinde.")
+        else:
+            st.info("Son hacim, 20 dönemlik ortalamanın altında.")
+
+    st.markdown("---")
+
+    # DESTEK VE DİRENÇ
+
+    st.markdown("## 5. Destek ve Direnç")
+
+    support = get_value(last, "Support")
+    resistance = get_value(last, "Resistance")
+
+    a, b = st.columns(2)
+
+    with a:
+        st.metric(
+            "Destek seviyesi",
+            f"${support:,.2f}" if support is not None else "—"
+        )
+
+    with b:
+        st.metric(
+            "Direnç seviyesi",
+            f"${resistance:,.2f}" if resistance is not None else "—"
+        )
+
+    if support is not None and resistance is not None:
+        if resistance > support:
+            position = (
+                (price - support) /
+                (resistance - support) * 100
+            )
+
+            st.progress(max(0.0, min(1.0, position)) if pd.notna(position) else 0.0)
+
+            st.caption(
+                "Gösterge, fiyatın hesaplanan destek-dirence göre konumunu gösterir."
+            )
+
+    st.caption(
+        "Destek ve direnç seviyeleri geçmiş fiyat verilerinden hesaplanır; "
+        "kesin dönüş noktaları değildir."
+    )
+
+    st.markdown("---")
+
+    # EMA ANALİZİ
+
+    st.markdown("## 6. Hareketli Ortalamalar")
+
+    ema_fig = go.Figure()
+
+    ema_fig.add_trace(
+        go.Scatter(
+            x=data.index,
+            y=data["Close"],
+            name="Fiyat",
+            line=dict(color="white", width=2)
+        )
+    )
+
+    for column, color in [
+        ("EMA20", "#38bdf8"),
+        ("EMA50", "#f59e0b"),
+        ("EMA200", "#c084fc")
+    ]:
+        if column in data.columns:
+            ema_fig.add_trace(
+                go.Scatter(
+                    x=data.index,
+                    y=data[column],
+                    name=column,
+                    line=dict(color=color, width=1.5)
+                )
+            )
+
+    ema_fig.update_layout(
+        template="plotly_dark",
+        height=400,
+        paper_bgcolor="#080d18",
+        plot_bgcolor="#080d18",
+        hovermode="x unified",
+        margin=dict(l=15, r=15, t=30, b=20)
+    )
+
+    st.plotly_chart(ema_fig, use_container_width=True)
+
+    st.markdown("---")
+
+    # TEKNİK KOŞULLAR
+
+    st.markdown("## 7. Altı Teknik Koşul")
+
+    st.metric(
+        "Gerçekleşen koşul",
+        f"{result.get('score', 0)}/6"
+    )
 
     for condition, passed in result.get("conditions", {}).items():
         if passed:
@@ -604,7 +365,10 @@ with tab2:
             st.warning(f"○ {condition}")
 
     st.markdown("---")
-    st.subheader("Mum Formasyonları")
+
+    # MUM FORmasyonLARI
+
+    st.markdown("## 8. Mum Formasyonları")
 
     if result.get("patterns"):
         for pattern in result["patterns"]:
@@ -612,136 +376,117 @@ with tab2:
     else:
         st.write("Tanınan bir formasyon bulunamadı.")
 
+    st.markdown("---")
 
-# HABERLER
+    # ŞİRKET FİNANSALLARI
 
-with tab3:
+    st.markdown("## 9. Şirket Finansalları")
 
-    st.subheader("📰 Şirket Haberleri")
+    @st.cache_data(ttl=3600)
+    def load_fundamentals(ticker):
+        try:
+            return yf.Ticker(ticker).get_info()
+        except Exception:
+            return {}
 
-    news = load_news(symbol)
+    with st.spinner("Şirket finansalları yükleniyor..."):
+        info = load_fundamentals(symbol)
 
-    if news:
-        for article in news:
-            with st.expander(article["title"]):
-                st.caption(
-                    f"{article['source']} · {article['date']}"
-                )
+    def format_money(value):
+        if value is None:
+            return "Veri yok"
 
-                if article["summary"]:
-                    st.write(article["summary"])
+        try:
+            value = float(value)
 
-                if article["description"]:
-                    st.write(article["description"])
+            if pd.isna(value):
+                return "Veri yok"
 
-                if not article["summary"] and not article["description"]:
-                    st.info("Yayıncı ayrıntılı özet sağlamamış.")
+            if abs(value) >= 1_000_000_000:
+                return f"${value / 1_000_000_000:,.2f} milyar"
 
-                if article["url"]:
-                    st.markdown(
-                        f"[Haberi kaynağında oku]({article['url']})"
-                    )
-    else:
-        st.warning("Haber alınamadı.")
+            if abs(value) >= 1_000_000:
+                return f"${value / 1_000_000:,.2f} milyon"
 
+            return f"${value:,.2f}"
 
-# HAM VERİLER
+        except (TypeError, ValueError):
+            return "Veri yok"
 
-with tab4:
+    def format_percent(value):
+        if value is None:
+            return "Veri yok"
 
-    st.subheader("Fiyat Geçmişi")
+        try:
+            value = float(value)
 
-    st.dataframe(
-        data.tail(100).sort_index(ascending=False),
-        use_container_width=True
+            if pd.isna(value):
+                return "Veri yok"
+
+            return f"{value * 100:.2f}%"
+
+        except (TypeError, ValueError):
+            return "Veri yok"
+
+    f1, f2, f3 = st.columns(3)
+
+    f1.metric(
+        "Piyasa değeri",
+        format_money(info.get("marketCap"))
     )
 
-
-# NASDAQ TARAMA
-
-with tab5:
-
-    st.subheader("NASDAQ Teknik Tarayıcı")
-
-    st.write(
-        "Seçilen şirketlerin geçmiş fiyat verileri "
-        "teknik koşullar bakımından incelenir."
+    f2.metric(
+        "Yıllık gelir",
+        format_money(info.get("totalRevenue"))
     )
 
-    scan_limit = st.selectbox(
-        "Tarama kapsamı",
-        [30, 50, 100],
-        index=0
+    f3.metric(
+        "Brüt kâr",
+        format_money(info.get("grossProfits"))
     )
 
-    if st.button("🚀 Taramayı Başlat", type="primary"):
+    f4, f5, f6 = st.columns(3)
 
-        step = max(1, len(nasdaq) // scan_limit)
+    f4.metric(
+        "Net kâr",
+        format_money(info.get("netIncomeToCommon"))
+    )
 
-        scan_symbols = (
-            nasdaq["Symbol"]
-            .iloc[::step]
-            .head(scan_limit)
-            .tolist()
-        )
+    f5.metric(
+        "Toplam borç",
+        format_money(info.get("totalDebt"))
+    )
 
-        progress = st.progress(0)
-        status = st.empty()
-        candidates = []
+    f6.metric(
+        "Serbest nakit akışı",
+        format_money(info.get("freeCashflow"))
+    )
 
-        for i, ticker in enumerate(scan_symbols):
+    f7, f8, f9 = st.columns(3)
 
-            status.write(
-                f"İnceleniyor: {ticker} ({i + 1}/{len(scan_symbols)})"
-            )
+    f7.metric(
+        "Fiyat / Kazanç (P/E)",
+        f"{info.get('trailingPE'):,.2f}"
+        if isinstance(info.get("trailingPE"), (int, float))
+        else "Veri yok"
+    )
 
-            try:
-                stock_data = load_stock(ticker, "6mo", "1d")
+    f8.metric(
+        "Kâr marjı",
+        format_percent(info.get("profitMargins"))
+    )
 
-                if not stock_data.empty and len(stock_data) >= 50:
-                    scan_result = analyze(stock_data)
+    f9.metric(
+        "Özkaynak kârlılığı",
+        format_percent(info.get("returnOnEquity"))
+    )
 
-                    if scan_result["score"] >= 4:
-                        candidates.append({
-                            "Sembol": ticker,
-                            "Teknik puan": scan_result["score"],
-                            "Formasyon": ", ".join(
-                                scan_result["patterns"]
-                            ) or "Yok"
-                        })
+    st.caption(
+        "Finansal veriler Yahoo Finance üzerinden alınır. "
+        "Bazı şirketlerde bilgiler eksik veya gecikmeli olabilir."
+    )
 
-            except Exception:
-                pass
-
-            progress.progress((i + 1) / len(scan_symbols))
-
-        status.success("Tarama tamamlandı.")
-
-        candidates.sort(
-            key=lambda x: x["Teknik puan"],
-            reverse=True
-        )
-
-        if candidates:
-            st.dataframe(
-                pd.DataFrame(candidates[:10]),
-                use_container_width=True,
-                hide_index=True
-            )
-        else:
-            st.warning(
-                "Belirlenen koşulları sağlayan hisse bulunamadı."
-            )
-
-
-# ALT BİLGİ
-
-st.markdown("---")
-
-st.caption(
-    f"WallMind AI · {datetime.now().strftime('%d.%m.%Y %H:%M')}"
-)
-
-st.caption(
-    "Eğitim ve araştırma amaçlıdır. Yatırım tavsiyesi değildir."
-)
+    st.info(
+        "Bu göstergeler eğitim ve araştırma amaçlıdır. "
+        "Tek başına alım veya satım kararı oluşturmaz."
+    )
